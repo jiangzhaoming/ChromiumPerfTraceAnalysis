@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frame CPU Metrics Guide</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5.5.1/github-markdown-light.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
+<script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/highlight.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<style>
+  :root { color-scheme: light; }
+  html, body { background: #f6f8fa; }
+  body {
+    margin: 0;
+    padding: 32px 16px 80px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
+                 Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  }
+  .markdown-body {
+    max-width: 1040px;
+    margin: 0 auto;
+    background: #ffffff;
+    padding: 48px 56px;
+    border: 1px solid #d1d9e0;
+    border-radius: 10px;
+    box-shadow: 0 1px 3px rgba(27,31,35,.04);
+    box-sizing: border-box;
+  }
+  .markdown-body h1:first-child { margin-top: 0; }
+  .markdown-body table { display: table; width: 100%; }
+  .markdown-body th, .markdown-body td { vertical-align: top; }
+  .markdown-body .mermaid {
+    background: #f8fafc;
+    border: 1px solid #d1d9e0;
+    border-radius: 8px;
+    padding: 16px;
+    margin: 20px 0;
+    text-align: center;
+    overflow-x: auto;
+  }
+  .markdown-body .mermaid svg { max-width: 100%; height: auto; }
+  .markdown-body pre { position: relative; }
+  .markdown-body pre code.hljs { padding: 14px 16px; border-radius: 6px; }
+  .source-banner {
+    max-width: 1040px;
+    margin: 0 auto 16px;
+    padding: 10px 16px;
+    background: #ddf4ff;
+    border: 1px solid #54aeff;
+    border-radius: 8px;
+    font-size: 13px;
+    color: #0969da;
+    box-sizing: border-box;
+  }
+  .source-banner code {
+    background: rgba(175,184,193,.2);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  @media (max-width: 720px) {
+    .markdown-body { padding: 24px 18px; border-radius: 0; }
+    body { padding: 0; }
+  }
+  /* Footnotes block prettier */
+  .markdown-body .footnote {
+    margin-top: 48px;
+    padding-top: 16px;
+    border-top: 1px solid #d1d9e0;
+  }
+  .markdown-body .footnote ol li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="source-banner">
+  Standalone research report &mdash; rendered from
+  <code>frame_cpu_metrics_guide.md</code>. Mermaid diagrams and code highlighting require an internet connection.
+</div>
+<article class="markdown-body">
+<h1 id="frame-cpu-metrics-guide">Frame CPU Metrics Guide</h1>
+<p>This guide explains these two Chromium rendering metrics from the trace itself:</p>
+<ul>
+<li><code>thread_total_all_cpu_time_per_frame</code></li>
+<li><code>thread_raster_cpu_time_per_frame</code></li>
+</ul>
+<p>The key stance throughout this document is:</p>
+<ul>
+<li><code>trace.html</code> is the source of truth</li>
+<li>the local script only reproduces what the trace already means</li>
+</ul>
+<h2 id="1-metric-definition-first">1. Metric Definition First</h2>
+<p>The cleanest way to understand these metrics is to break the name into four parts:</p>
+<ul>
+<li><code>all</code> or <code>raster</code></li>
+<li><code>cpu_time</code></li>
+<li><code>per_frame</code></li>
+<li>the final average across all selected frames</li>
+</ul>
+<h3 id="11-what-all-means">1.1 What <code>all</code> Means</h3>
+<p><code>thread_total_all_cpu_time_per_frame</code> uses Chromium's <code>total_all</code> category.</p>
+<p>In Chromium source, <code>total_all</code> matches every thread name with the regular expression <code>/.*/</code>.</p>
+<p>So <code>all</code> means:</p>
+<ul>
+<li>every thread in the trace model</li>
+<li>not only browser threads</li>
+<li>not only GPU threads</li>
+<li>not only renderer threads</li>
+</ul>
+<p>In practice, rendering benchmark traces are browser-focused, so this still mostly reflects rendering work. But the definition itself is broader: if a thread is present in the trace model and has overlapping top-level slices, it belongs to <code>all</code>.</p>
+<h3 id="12-what-raster-means">1.2 What <code>raster</code> Means</h3>
+<p><code>thread_raster_cpu_time_per_frame</code> uses Chromium's <code>raster</code> category.</p>
+<p>In Chromium source, <code>raster</code> matches thread names using these rules:</p>
+<ul>
+<li>thread name matches <code>/CompositorTileWorker/</code></li>
+<li>thread name matches <code>/^ThreadPoolForegroundWorker$/</code></li>
+</ul>
+<p>So <code>raster</code> means:</p>
+<ul>
+<li>only raster-worker threads</li>
+<li>selection by thread name, not by event name</li>
+<li>selection by thread name, not by process type alone</li>
+</ul>
+<p>This is why a slice contributes to <code>raster</code> only if it runs on a raster thread. A graphics-related event on some other thread does not become raster work just because the event title looks relevant.</p>
+<h3 id="13-what-per_frame-means">1.3 What <code>per_frame</code> Means</h3>
+<p><code>per_frame</code> means per displayed frame interval.</p>
+<p>It does not mean:</p>
+<ul>
+<li>per produced frame</li>
+<li>per <code>DirectRenderer::DrawFrame</code></li>
+<li>per <code>SwapBuffers</code></li>
+<li>per pipeline stage</li>
+</ul>
+<p>For desktop Viz traces like the ones in this workspace, a frame is the interval between two consecutive <code>BenchmarkInstrumentation::DisplayRenderingStats</code> markers inside the selected interaction.</p>
+<p>If the relevant presentation timestamps are:</p>
+<ul>
+<li><code>t0</code></li>
+<li><code>t1</code></li>
+<li><code>t2</code></li>
+<li><code>t3</code></li>
+</ul>
+<p>then the metric frames are:</p>
+<ul>
+<li>frame 0 = <code>[t0, t1)</code></li>
+<li>frame 1 = <code>[t1, t2)</code></li>
+<li>frame 2 = <code>[t2, t3)</code></li>
+</ul>
+<p>So for this metric, one frame begins at one <code>DisplayRenderingStats</code> marker and ends at the next one.</p>
+<p>For Chromium in general, the frame-segmentation helper also supports other platform-specific presentation events. But for the desktop traces discussed here, <code>BenchmarkInstrumentation::DisplayRenderingStats</code> is the frame boundary that matters.</p>
+<h3 id="14-what-cpu_time-means">1.4 What <code>cpu_time</code> Means</h3>
+<p><code>cpu_time</code> is trace-derived thread CPU time, not OS scheduler runtime.</p>
+<p>Chromium computes it with:</p>
+<ul>
+<li><code>thread.getCpuTimeForRange(frameRange)</code></li>
+</ul>
+<p>The underlying thread-model code does two important things:</p>
+<ul>
+<li>it sums only top-level slices on a thread</li>
+<li>if a slice only partially overlaps the frame range, it attributes only the proportional part that overlaps the frame</li>
+</ul>
+<p>In the Catapult trace model, the counted quantity is <code>slice.cpuDuration</code>.</p>
+<p>In the raw <code>trace.html</code> payload we decode locally, the same information appears as the per-slice thread duration field that the local scripts read as <code>tdur</code>.</p>
+<p>So for one top-level slice <code>S</code> and one frame <code>F</code>, the contribution is:</p>
+<p>$$
+contribution(F, S) = cpuDuration(S) \times \frac{overlap(F, S)}{duration(S)}
+$$</p>
+<p>So <code>cpu_time</code> means:</p>
+<ul>
+<li>top-level trace-slice CPU time</li>
+<li>clipped proportionally to the part of the slice inside the frame interval</li>
+<li>derived from the trace, not from ETL and not from OS scheduling samples</li>
+</ul>
+<p>Nested slices do not add extra CPU on top of their parent here. Chromium sums over top-level slices only.</p>
+<h3 id="15-putting-the-full-metric-together">1.5 Putting The Full Metric Together</h3>
+<p>For one frame:</p>
+<ul>
+<li><code>thread_total_all_cpu_time_per_frame</code> = sum of frame contributions from all top-level slices on all threads in scope</li>
+<li><code>thread_raster_cpu_time_per_frame</code> = sum of frame contributions from top-level slices on raster threads only</li>
+</ul>
+<p>For the final reported benchmark value:</p>
+<ul>
+<li>compute the per-frame value for every selected display frame</li>
+<li>average those per-frame values across the selected frames</li>
+</ul>
+<p>The metric is therefore a frame average, not one large sum over the whole interaction.</p>
+<h3 id="16-important-consequences">1.6 Important Consequences</h3>
+<ul>
+<li><code>all</code> is broader than browser/GPU/renderer-only accounting</li>
+<li><code>raster</code> is determined by thread name, not by event name</li>
+<li><code>per_frame</code> means display frames, not produced frames</li>
+<li><code>cpu_time</code> is approximated from top-level trace slices, not measured from the OS scheduler</li>
+<li>nested child slices are not counted separately from their top-level parent</li>
+</ul>
+<h2 id="2-how-to-see-the-metric-directly-in-tracehtml">2. How To See The Metric Directly In <code>trace.html</code></h2>
+<p>The metric is defined by the trace. The script is only a mechanical reproduction of that definition.</p>
+<h3 id="21-find-the-workload-window-first">2.1 Find The Workload Window First</h3>
+<p>Chromium's rendering metric operates inside Telemetry interaction or animation segments.</p>
+<p>In Chromium source, <code>rendering_metric.html</code> starts from Telemetry interaction-record segments exposed as:</p>
+<ul>
+<li><code>chromeHelper.telemetryHelper.irSegments</code></li>
+<li>fallback: <code>chromeHelper.telemetryHelper.animationSegments</code></li>
+</ul>
+<p>Here <code>irSegments</code> means Telemetry interaction-record segments. <code>IR</code> stands for interaction record.</p>
+<p>At a high level, Telemetry builds <code>irSegments</code> like this:</p>
+<ul>
+<li>scan the trace for interaction ranges whose names match <code>Interaction.&lt;label&gt;</code></li>
+<li>each matching interaction range becomes a workload segment candidate</li>
+<li>if the interaction is a <code>Gesture_*</code> record, use the overlapping <code>SyntheticGestureController::running</code> range instead</li>
+<li>keep the resulting interaction-record segments as the workload windows for the rendering metric</li>
+</ul>
+<p><code>irSegments</code> is plural on purpose. A trace can contain multiple interaction records, and Chromium's rendering metric can build frame segments across all eligible interaction-record windows.</p>
+<p>For the <code>compositor_heavy_animation</code> traces in this workspace, that generic <code>irSegments</code> rule happens to yield a concrete raw-trace instance with the interaction pair:</p>
+<ul>
+<li>begin: <code>Interaction.ToughAnimation</code> with <code>ph = 'b'</code></li>
+<li>end: <code>Interaction.ToughAnimation</code> with <code>ph = 'e'</code></li>
+</ul>
+<p>So the first manual step in <code>trace.html</code> is:</p>
+<ol>
+<li>locate the <code>Interaction.ToughAnimation</code> begin and end markers, because in this story they are the raw events behind the selected <code>irSegments</code> entry</li>
+<li>ignore frames outside that range</li>
+</ol>
+<p>Only frames inside that workload window are part of the metric.</p>
+<p>So:</p>
+<ul>
+<li><code>irSegments</code> is the set of Telemetry interaction-record workload windows used by the metric</li>
+<li>this particular story exposes <code>Interaction.ToughAnimation</code> as one concrete <code>irSegments</code> instance in the raw trace</li>
+<li>that story-specific mark is useful for manual inspection, and the local helper can now discover it through the same generic <code>Interaction.*</code> rule</li>
+</ul>
+<h3 id="22-find-the-frame-boundaries">2.2 Find The Frame Boundaries</h3>
+<p>Inside the interaction range, search for:</p>
+<ul>
+<li>event name: <code>BenchmarkInstrumentation::DisplayRenderingStats</code></li>
+</ul>
+<p>For desktop Viz traces, you should see these on:</p>
+<ul>
+<li>process: <code>GPU Process</code></li>
+<li>thread: <code>VizCompositorThread</code></li>
+</ul>
+<p>Each adjacent pair defines one metric frame.</p>
+<p>So if you want to inspect frame <code>i</code>, the time range is:</p>
+<ul>
+<li>begin = timestamp of <code>DisplayRenderingStats[i]</code></li>
+<li>end = timestamp of <code>DisplayRenderingStats[i + 1]</code></li>
+</ul>
+<p>This is the answer to "what marks the begin and end of a frame?" for these metrics in the desktop traces we are analyzing.</p>
+<h3 id="23-what-does-not-define-the-frame">2.3 What Does Not Define The Frame</h3>
+<p>These events are useful for pipeline analysis, but they are not the frame definition used by this metric:</p>
+<ul>
+<li><code>DirectRenderer::DrawFrame</code></li>
+<li><code>Graphics.Pipeline</code></li>
+<li><code>SkiaRenderer::SwapBuffers</code></li>
+</ul>
+<p>Those events help explain how work was produced. The metric itself is based on displayed frame intervals.</p>
+<h2 id="3-what-contributes-to-cpu_time-in-a-frame">3. What Contributes To <code>cpu_time</code> In A Frame</h2>
+<p>The answer is broader than many people expect.</p>
+<h3 id="31-there-is-no-small-whitelist-of-event-names">3.1 There Is No Small Whitelist Of Event Names</h3>
+<p>For these metrics, Chromium does not say "only count <code>Graphics.Pipeline</code>" or "only count <code>DrawFrame</code>".</p>
+<p>Instead, a frame's <code>cpu_time</code> receives contribution from:</p>
+<ul>
+<li>every top-level slice on every counted thread</li>
+<li>whose wall-time interval overlaps the frame interval</li>
+</ul>
+<p>So the contributing events are defined by overlap and thread scope, not by a short fixed list of event titles.</p>
+<h3 id="32-contribution-rule">3.2 Contribution Rule</h3>
+<p>For each top-level slice:</p>
+<ul>
+<li>if it lies entirely inside the frame interval, its full <code>cpuDuration</code> contributes</li>
+<li>if it crosses the frame boundary, only the overlapping fraction contributes</li>
+<li>if it does not overlap the frame interval, it contributes nothing</li>
+</ul>
+<p>Example:</p>
+<ul>
+<li>a slice with <code>duration = 9 ms</code></li>
+<li><code>cpuDuration = 3 ms</code></li>
+<li>only <code>3 ms</code> of wall-time falls inside the frame</li>
+</ul>
+<p>then its contribution to that frame is:</p>
+<p>$$
+3 \times \frac{3}{9} = 1 \text{ ms}
+$$</p>
+<h3 id="33-difference-between-all-and-raster">3.3 Difference Between <code>all</code> And <code>raster</code></h3>
+<p>For the same frame interval:</p>
+<ul>
+<li><code>all</code> adds contributions from every thread in the trace model</li>
+<li><code>raster</code> adds contributions only from raster-worker threads</li>
+</ul>
+<p>That means the difference between the two metrics is entirely the thread-category filter, not a different frame definition.</p>
+<h3 id="34-practical-reading-in-the-viewer">3.4 Practical Reading In The Viewer</h3>
+<p>When a specific frame looks hot, inspect the same time interval across threads in <code>trace.html</code>.</p>
+<p>What you should look for:</p>
+<ul>
+<li>top-level slices overlapping that frame interval</li>
+<li>which threads those slices run on</li>
+<li>whether those thread names belong to <code>raster</code> or only to <code>all</code></li>
+</ul>
+<p>That is the trace-side explanation of the metric value for that frame.</p>
+<h2 id="4-why-tracehtml-is-the-source-of-truth">4. Why <code>trace.html</code> Is The Source Of Truth</h2>
+<p>Chromium's benchmark result comes from the trace model built from the trace, not from our local script and not from ETL.</p>
+<p>That is why the right mental model is:</p>
+<ul>
+<li><code>trace.html</code> plus Chromium's metric definition is the ground truth</li>
+<li><code>results.html</code> is the reported output of that ground truth</li>
+<li>our script is a reproduction of the same logic for offline analysis</li>
+</ul>
+<p>This also explains why ETL is useful but secondary:</p>
+<ul>
+<li>ETL gives an OS-side runtime view</li>
+<li>these benchmark metrics are trace-side metrics</li>
+</ul>
+<h2 id="5-our-script-reproduces-the-metric-from-tracehtml">5. Our Script Reproduces The Metric From <code>trace.html</code></h2>
+<p>The local helper script is:</p>
+<ul>
+<li><code>frame_cpu_workload_report.js</code></li>
+</ul>
+<p>Its role is not to redefine the metric. Its role is to reproduce the metric from <code>trace.html</code> so we can inspect per-frame workload directly.</p>
+<p>The current implementation now matches Catapult's first-choice workload selection: it auto-discovers Telemetry interaction-record segments from raw <code>Interaction.*</code> trace markers, and it still accepts <code>--interaction=&lt;name&gt;</code> as a manual override.</p>
+<p>One remaining limitation is that Catapult can fall back to <code>animationSegments</code> when there are no interaction records, while this raw-trace helper does not currently reconstruct that user-model fallback.</p>
+<h3 id="51-what-the-script-reproduces">5.1 What The Script Reproduces</h3>
+<p>From <code>trace.html</code>, the script reconstructs:</p>
+<ul>
+<li>the interaction-record workload segments used for the workload</li>
+<li>the display frame intervals used by the benchmark</li>
+<li>top-level slice CPU contribution into each frame interval</li>
+<li>the <code>all</code> and <code>raster</code> thread scopes</li>
+<li>the average values reported as the two benchmark metrics</li>
+</ul>
+<h3 id="52-why-we-trust-the-reproduction">5.2 Why We Trust The Reproduction</h3>
+<p>We verified the reproduction against a one-shot run containing both:</p>
+<ul>
+<li><code>trace.html</code></li>
+<li><code>results.html</code></li>
+</ul>
+<p>For that run, <code>results.html</code> stores these raw metric values:</p>
+<ul>
+<li><code>thread_total_all_cpu_time_per_frame = 5.1965</code></li>
+<li><code>thread_raster_cpu_time_per_frame = 0.4269</code></li>
+</ul>
+<p>The script reproduces from the matching <code>trace.html</code>:</p>
+<ul>
+<li><code>thread_total_all_cpu_time_per_frame = 5.196473968247807</code></li>
+<li><code>thread_raster_cpu_time_per_frame = 0.42688374252700356</code></li>
+</ul>
+<p>These values match the stored <code>results.html</code> values after normal rounding:</p>
+<ul>
+<li><code>5.196473968... -&gt; 5.1965</code></li>
+<li><code>0.426883742... -&gt; 0.4269</code></li>
+</ul>
+<p>That match is the evidence that the script is following the benchmark definition rather than inventing a different one.</p>
+<h2 id="6-how-the-script-gathers-per-frame-workload-from-tracehtml">6. How The Script Gathers Per-Frame Workload From <code>trace.html</code></h2>
+<p>Once the metric definition is clear, the script's workload extraction becomes straightforward.</p>
+<h3 id="61-step-1-decode-tracehtml">6.1 Step 1: Decode <code>trace.html</code></h3>
+<p>The script reads the <code>viewer-data</code> payload from <code>trace.html</code>, gunzips it, and works from the decoded trace events.</p>
+<h3 id="62-step-2-find-the-workload-interval">6.2 Step 2: Find The Workload Interval</h3>
+<p>The script scans the decoded raw trace for Telemetry interaction records whose names match <code>Interaction.*</code> and uses those ranges as the workload segments.</p>
+<p>This is the raw-trace reconstruction of Catapult's first-choice <code>irSegments</code> path rather than a story-specific default.</p>
+<p>In these <code>compositor_heavy_animation</code> traces, that generic <code>irSegments</code> logic discovers the <code>Interaction.ToughAnimation</code> range as the workload window.</p>
+<p>If an interaction name starts with <code>Gesture_</code> and overlapping <code>SyntheticGestureController::running</code> ranges exist, the script uses those gesture ranges instead of the raw interaction range, matching Catapult's gesture handling.</p>
+<p>The script still exposes <code>--interaction=&lt;name&gt;</code> as a manual override.</p>
+<p>The remaining gap is Catapult's <code>animationSegments</code> fallback: when a trace has no Telemetry interaction records, Catapult can still use user-model animation segments, while this raw-trace helper currently stops and asks for an explicit marker.</p>
+<h3 id="63-step-3-build-display-frame-intervals">6.3 Step 3: Build Display Frame Intervals</h3>
+<p>Inside that workload interval, it collects consecutive:</p>
+<ul>
+<li><code>BenchmarkInstrumentation::DisplayRenderingStats</code></li>
+</ul>
+<p>timestamps on:</p>
+<ul>
+<li><code>GPU Process</code></li>
+<li><code>VizCompositorThread</code></li>
+</ul>
+<p>Those adjacent timestamps define the per-frame rows.</p>
+<h3 id="64-step-4-build-top-level-slice-cpu-contributions">6.4 Step 4: Build Top-Level Slice CPU Contributions</h3>
+<p>For each thread, the script walks top-level <code>ph = 'X'</code> slices with CPU duration data and computes their contribution into each frame interval using the same proportional-overlap rule described earlier.</p>
+<h3 id="65-step-5-bucket-into-all-and-raster">6.5 Step 5: Bucket Into <code>all</code> And <code>raster</code></h3>
+<p>For each frame interval:</p>
+<ul>
+<li><code>all</code> sums every thread's top-level slice contribution</li>
+<li><code>raster</code> sums only threads whose names match the raster patterns</li>
+</ul>
+<h3 id="66-step-6-emit-per-frame-workload-rows">6.6 Step 6: Emit Per-Frame Workload Rows</h3>
+<p>The script then emits per-frame rows such as:</p>
+<ul>
+<li><code>frameIndex</code></li>
+<li><code>frameStartUs</code></li>
+<li><code>frameEndUs</code></li>
+<li><code>frameDurationMs</code></li>
+<li><code>traceHtmlTotalAllMs</code></li>
+<li><code>traceHtmlRasterMs</code></li>
+</ul>
+<p>Those rows are the per-frame workload list.</p>
+<p>They are useful because they let you do two things immediately:</p>
+<ul>
+<li>identify the hottest frames numerically</li>
+<li>jump back into the same frame interval in <code>trace.html</code> and inspect the contributing slices</li>
+</ul>
+<h2 id="7-recommended-workflow">7. Recommended Workflow</h2>
+<ol>
+<li>Start from <code>results.html</code> only to identify which metric is high.</li>
+<li>Go to <code>trace.html</code>, not to the script output, to inspect the workload region and frame boundaries.</li>
+<li>Use the story's workload interval marker plus consecutive <code>DisplayRenderingStats</code> events to identify specific frames. For <code>compositor_heavy_animation</code>, the visible raw-trace marker is <code>Interaction.ToughAnimation</code>, and the helper script now discovers it through the generic Telemetry interaction-record rule.</li>
+<li>Inspect overlapping top-level slices on the threads that matter for <code>all</code> or <code>raster</code>.</li>
+<li>Use <code>frame_cpu_workload_report.js</code> to reproduce the benchmark values and rank hot frames faster.</li>
+<li>Use the script's per-frame rows as an index back into <code>trace.html</code>, not as a replacement for <code>trace.html</code>.</li>
+</ol>
+<h2 id="appendix-a-chromium-source-evidence">Appendix A: Chromium Source Evidence</h2>
+<p>This appendix is only here to anchor the definitions above in Chromium source.</p>
+<h3 id="a1-benchmark-entry-point">A.1 Benchmark Entry Point</h3>
+<ul>
+<li><code>tools/perf/benchmarks/rendering.py</code></li>
+</ul>
+<p>What it proves:</p>
+<ul>
+<li>the rendering benchmark requests <code>renderingMetric</code></li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:tools/perf/benchmarks/rendering.py">https://source.chromium.org/chromium/chromium/src/+/main:tools/perf/benchmarks/rendering.py</a></li>
+</ul>
+<h3 id="a2-rendering-metric-entry-point">A.2 Rendering Metric Entry Point</h3>
+<ul>
+<li><code>third_party/catapult/tracing/tracing/metrics/rendering/rendering_metric.html</code></li>
+</ul>
+<p>What it proves:</p>
+<ul>
+<li>Chromium computes frame segments from Telemetry workload segments</li>
+<li>Chromium starts from <code>irSegments</code> and falls back to <code>animationSegments</code></li>
+<li>Chromium emits <code>thread_${category}_cpu_time_per_frame</code></li>
+<li>Chromium uses <code>thread.getCpuTimeForRange(segment.boundsRange)</code> for those histograms</li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/rendering_metric.html">https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/rendering_metric.html</a></li>
+</ul>
+<h3 id="a3-frame-definition">A.3 Frame Definition</h3>
+<ul>
+<li><code>third_party/catapult/tracing/tracing/metrics/rendering/frame_segment_filter.html</code></li>
+</ul>
+<p>What it proves:</p>
+<ul>
+<li>frame segments come from display presentation events</li>
+<li>desktop and Viz traces use <code>BenchmarkInstrumentation::DisplayRenderingStats</code></li>
+<li>the metric uses adjacent presentation events as frame boundaries</li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/frame_segment_filter.html">https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/frame_segment_filter.html</a></li>
+</ul>
+<h3 id="a4-category-definitions">A.4 Category Definitions</h3>
+<ul>
+<li><code>third_party/catapult/tracing/tracing/metrics/rendering/cpu_utilization.html</code></li>
+</ul>
+<p>What it proves:</p>
+<ul>
+<li><code>total_all</code> is defined by <code>/.*/</code></li>
+<li><code>raster</code> is defined by <code>/CompositorTileWorker/</code> and <code>/^ThreadPoolForegroundWorker$/</code></li>
+<li>the file explicitly says the CPU usage is approximated from top-level trace events and does not come from the OS</li>
+<li>the histogram value is the average across frame segments</li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/cpu_utilization.html">https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/cpu_utilization.html</a></li>
+</ul>
+<h3 id="a5-cpu-time-semantics">A.5 CPU-Time Semantics</h3>
+<ul>
+<li><code>third_party/catapult/tracing/tracing/model/thread.html</code></li>
+<li><code>third_party/catapult/tracing/tracing/model/thread_test.html</code></li>
+</ul>
+<p>What they prove:</p>
+<ul>
+<li><code>getCpuTimeForRange(range)</code> is implemented as top-level-slice <code>cpuDuration</code> summed over the range</li>
+<li>partial overlap is attributed proportionally</li>
+<li>Chromium's own unit test demonstrates overlap attribution with <code>1/2</code> of one slice plus <code>1/3</code> of another slice</li>
+</ul>
+<p>References:</p>
+<ul>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/model/thread.html">https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/model/thread.html</a></li>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/model/thread_test.html">https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/model/thread_test.html</a></li>
+</ul>
+<h3 id="a6-metric-test-coverage">A.6 Metric Test Coverage</h3>
+<ul>
+<li><code>third_party/catapult/tracing/tracing/metrics/rendering/cpu_utilization_test.html</code></li>
+</ul>
+<p>What it proves:</p>
+<ul>
+<li>Chromium tests the histogram name <code>thread_total_all_cpu_time_per_frame</code></li>
+<li>Chromium tests that the metric value is the average over the selected frame segments</li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><a href="https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/cpu_utilization_test.html">https://source.chromium.org/chromium/chromium/src/+/main:third_party/catapult/tracing/tracing/metrics/rendering/cpu_utilization_test.html</a></li>
+</ul>
+<h2 id="bottom-line">Bottom Line</h2>
+<p>If another developer only remembers four facts, they should remember these:</p>
+<ul>
+<li><code>all</code> means every thread in the trace model</li>
+<li><code>raster</code> means only <code>CompositorTileWorker*</code> and <code>ThreadPoolForegroundWorker</code></li>
+<li><code>per_frame</code> means the interval between consecutive display presentation markers, not draw calls</li>
+<li><code>cpu_time</code> is top-level trace-slice CPU time, apportioned by overlap with the frame interval</li>
+</ul>
+</article>
+<script>
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'default',
+    securityLevel: 'loose',
+    flowchart: { htmlLabels: true, curve: 'basis' }
+  });
+  document.querySelectorAll('pre code').forEach((el) => {
+    if (!el.classList.contains('hljs')) {
+      try { hljs.highlightElement(el); } catch (e) {}
+    }
+  });
+</script>
+</body>
+</html>
