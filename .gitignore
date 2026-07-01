@@ -1,0 +1,26 @@
+# Traces and large captures
+*.etl
+*.etl.zip
+*.wpapk
+
+# Symbols / symcache (generated; can be many GB)
+*.pdb
+*.symcache
+**/symcache/
+**/_symcache*/
+**/_ossyms/
+EtlSymCache/
+
+# Generated analysis outputs
+*.stack.txt
+*.profile.txt
+*_stack.txt
+*_map_*.json
+*.stderr.txt
+
+# Node
+node_modules/
+
+# Editor/OS cruft
+.DS_Store
+Thumbs.db
