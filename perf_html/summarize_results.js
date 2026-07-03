@@ -1,28 +1,40 @@
 'use strict';
-// Summarize a Telemetry results.html into a per-story / per-metric table across
-// result labels (e.g. Ganesh / Graphite / GraphiteNoDelayFlush), with deltas vs a
-// baseline label. Reads the histogram-set JSON embedded at the end of results.html.
+// Summarize Telemetry perf results across result labels (e.g. Ganesh / Graphite /
+// GraphiteNoDelayFlush) with mean, std and delta vs a baseline.
+//
+// Two input kinds (auto-detected):
+//   * a Telemetry results.html (reads the embedded histogram-set JSON), or
+//   * a .jsonl metrics store produced by this script's --append-jsonl mode.
+//
+// Modes:
+//   Report (default): print a per-metric / per-story table (mean +/- std) with delta%.
+//   Append (--append-jsonl=store.jsonl): extract raw (metric,story,label,unit,values)
+//       records from a results.html and append them to the store; use --quiet to skip
+//       the table. This is how per-story harness runs accumulate results while the big
+//       results.html artifacts are deleted between stories.
 //
 // Usage:
-//   node summarize_results.js <results.html | dir> [--metric=a,b] [--all]
-//        [--baseline=<label>] [--stories=<substr>] [--sort=delta|metric|story]
+//   node summarize_results.js <results.html | dir | store.jsonl>
+//        [--metric=a,b | --all] [--baseline=<label>] [--stories=<substr>]
+//        [--sort=delta|metric|story] [--append-jsonl=store.jsonl] [--quiet]
 //        [--csv-out=out.csv] [--json-out=out.json]
-//
-// Defaults: metrics = thread_total_all_cpu_time_per_frame, thread_raster_cpu_time_per_frame;
-//           baseline = "Graphite" if present else the first label.
 
 const fs = require('fs');
 const path = require('path');
 
+const DEFAULT_METRICS = ['thread_total_all_cpu_time_per_frame', 'thread_raster_cpu_time_per_frame'];
+
 function parseArgs(argv) {
-  const o = { metrics: ['thread_total_all_cpu_time_per_frame', 'thread_raster_cpu_time_per_frame'],
-    all: false, baseline: null, stories: null, sort: 'metric', csvOut: null, jsonOut: null, input: null };
+  const o = { metrics: null, all: false, baseline: null, stories: null, sort: 'metric',
+    appendJsonl: null, quiet: false, csvOut: null, jsonOut: null, input: null };
   for (const a of argv) {
     if (a === '--all') o.all = true;
+    else if (a === '--quiet') o.quiet = true;
     else if (a.startsWith('--metric=')) o.metrics = a.slice(9).split(',').map(s => s.trim()).filter(Boolean);
     else if (a.startsWith('--baseline=')) o.baseline = a.slice(11);
     else if (a.startsWith('--stories=')) o.stories = a.slice(10);
     else if (a.startsWith('--sort=')) o.sort = a.slice(7);
+    else if (a.startsWith('--append-jsonl=')) o.appendJsonl = a.slice(15);
     else if (a.startsWith('--csv-out=')) o.csvOut = a.slice(10);
     else if (a.startsWith('--json-out=')) o.jsonOut = a.slice(11);
     else if (!a.startsWith('--')) o.input = a;
@@ -31,15 +43,15 @@ function parseArgs(argv) {
 }
 
 function resolveInput(input) {
-  if (!input) throw new Error('Provide a results.html path or a directory containing results.html');
+  if (!input) throw new Error('Provide a results.html, a directory, or a .jsonl store.');
   let p = path.resolve(input);
-  if (fs.statSync(p).isDirectory()) p = path.join(p, 'results.html');
-  if (!fs.existsSync(p)) throw new Error('results.html not found: ' + p);
+  if (fs.existsSync(p) && fs.statSync(p).isDirectory()) p = path.join(p, 'results.html');
+  if (!fs.existsSync(p)) throw new Error('input not found: ' + p);
   return p;
 }
 
-// Extract the embedded histogram/diagnostic JSON objects (one per line near the end).
-function loadHistograms(file) {
+// Records: { metric, story, label, unit, values:[...] }
+function loadFromResultsHtml(file) {
   const objs = [];
   for (let ln of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     let s = ln.trim();
@@ -54,106 +66,132 @@ function loadHistograms(file) {
     if (o.guid && o.type) diags.set(o.guid, o);
     else if (o.name && o.diagnostics) hists.push(o);
   }
-  const resolve = d => {
+  const firstVal = d => {
     if (d === undefined || d === null) return undefined;
-    if (typeof d === 'string') { const g = diags.get(d); return g ? (g.values || null) : null; }
-    if (d.values) return d.values;
-    return null;
+    let v = d;
+    if (typeof d === 'string') { const g = diags.get(d); v = g ? g.values : undefined; }
+    else if (d.values) v = d.values;
+    return Array.isArray(v) && v.length ? v[0] : undefined;
   };
-  const first = d => { const v = resolve(d); return Array.isArray(v) && v.length ? v[0] : undefined; };
-  return { hists, first };
+  const recs = [];
+  for (const h of hists) {
+    const values = Array.isArray(h.sampleValues) ? h.sampleValues
+      : (Array.isArray(h.running) ? [h.running[3]] : []);
+    if (!values.length) continue;
+    recs.push({
+      metric: h.name, unit: h.unit,
+      label: firstVal(h.diagnostics.labels) ?? '(nolabel)',
+      story: firstVal(h.diagnostics.stories) ?? '(all)',
+      values
+    });
+  }
+  return recs;
+}
+
+function loadFromStore(file) {
+  const recs = [];
+  for (const ln of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const s = ln.trim();
+    if (!s.startsWith('{')) continue;
+    try {
+      const r = JSON.parse(s);
+      if (r.metric && Array.isArray(r.values)) recs.push(r);
+    } catch (_) {}
+  }
+  return recs;
 }
 
 function mean(a) { return a.reduce((s, x) => s + x, 0) / a.length; }
+function std(a) { if (a.length < 2) return 0; const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) * (x - m), 0) / (a.length - 1)); }
 
 function main() {
   const opt = parseArgs(process.argv.slice(2));
   const file = resolveInput(opt.input);
-  const { hists, first } = loadHistograms(file);
+  const isStore = file.toLowerCase().endsWith('.jsonl');
+  const records = isStore ? loadFromStore(file) : loadFromResultsHtml(file);
 
-  // rows[metric][story][label] = { values:[], unit }
-  const data = new Map();
-  const labelSet = new Set();
-  const unitOf = new Map();
-  for (const h of hists) {
-    if (!opt.all && !opt.metrics.some(m => h.name.includes(m))) continue;
-    const label = first(h.diagnostics.labels) ?? '(nolabel)';
-    const story = first(h.diagnostics.stories) ?? '(all)';
-    if (opt.stories && !String(story).includes(opt.stories)) continue;
-    const vals = Array.isArray(h.sampleValues) ? h.sampleValues
-      : (Array.isArray(h.running) ? [h.running[3]] : []);
-    if (!vals.length) continue;
-    labelSet.add(label);
-    unitOf.set(h.name, h.unit);
-    if (!data.has(h.name)) data.set(h.name, new Map());
-    const byStory = data.get(h.name);
-    if (!byStory.has(story)) byStory.set(story, new Map());
-    const byLabel = byStory.get(story);
-    if (!byLabel.has(label)) byLabel.set(label, []);
-    byLabel.get(label).push(...vals);
+  // Append mode: persist ALL records (unfiltered) to the store, then optionally stop.
+  if (opt.appendJsonl) {
+    const out = records.map(r => JSON.stringify(r)).join('\n') + (records.length ? '\n' : '');
+    fs.appendFileSync(opt.appendJsonl, out);
+    if (!opt.quiet) console.error(`[append] +${records.length} records -> ${opt.appendJsonl}`);
+    if (opt.quiet) return;
   }
 
-  if (!data.size) { console.error('No matching metrics found. Try --all or --metric=<substr>.'); process.exit(2); }
+  // Report mode.
+  const metricFilter = opt.all ? null : (opt.metrics || DEFAULT_METRICS);
+  const data = new Map();       // metric -> story -> label -> values[]
+  const labelSet = new Set();
+  const unitOf = new Map();
+  for (const r of records) {
+    if (metricFilter && !metricFilter.some(m => r.metric.includes(m))) continue;
+    if (opt.stories && !String(r.story).includes(opt.stories)) continue;
+    labelSet.add(r.label); unitOf.set(r.metric, r.unit);
+    if (!data.has(r.metric)) data.set(r.metric, new Map());
+    const byStory = data.get(r.metric);
+    if (!byStory.has(r.story)) byStory.set(r.story, new Map());
+    const byLabel = byStory.get(r.story);
+    if (!byLabel.has(r.label)) byLabel.set(r.label, []);
+    byLabel.get(r.label).push(...r.values);
+  }
+  if (!data.size) { console.error('No matching metrics (try --all or --metric=<substr>).'); process.exit(2); }
 
-  // Label ordering: baseline first, then a canonical order, then the rest.
   const labels = [...labelSet];
   const canonical = ['Ganesh', 'Graphite', 'GraphiteNoDelayFlush'];
   let baseline = opt.baseline || (labels.includes('Graphite') ? 'Graphite' : labels[0]);
   if (!labels.includes(baseline)) baseline = labels[0];
-  const ordered = [baseline, ...labels.filter(l => l !== baseline)
-    .sort((a, b) => (canonical.indexOf(a) + 1 || 99) - (canonical.indexOf(b) + 1 || 99) || a.localeCompare(b))];
+  const others = labels.filter(l => l !== baseline)
+    .sort((a, b) => (canonical.indexOf(a) + 1 || 99) - (canonical.indexOf(b) + 1 || 99) || a.localeCompare(b));
+  const ordered = [baseline, ...others];
 
-  console.log('Results: ' + file);
+  console.log('Source : ' + file);
   console.log('Labels : ' + ordered.join(', ') + '   (baseline: ' + baseline + ')');
-  console.log('Note   : units are *_smallerIsBetter for these metrics -> negative Delta% = improvement.\n');
+  console.log('Cells  : mean +/- std (n).  Units *_smallerIsBetter -> negative Delta% = improvement.\n');
 
-  const csvRows = [['metric', 'story', ...ordered.map(l => l + '_mean'),
-    ...ordered.filter(l => l !== baseline).map(l => l + '_deltaPct')]];
+  const SW = 34, MW = 20, DW = 14;
+  const csv = [['metric', 'story', 'label', 'mean', 'std', 'n', 'deltaPctVsBaseline']];
   const jsonOut = [];
 
   for (const [metric, byStory] of data) {
     console.log('### ' + metric + '  (' + (unitOf.get(metric) || '') + ')');
-    const others = ordered.filter(l => l !== baseline);
-    const head = ['story'.padEnd(38)]
-      .concat(ordered.map(l => l.slice(0, 12).padStart(13)))
-      .concat(others.map(l => (l.slice(0, 9) + ' Δ%').padStart(14)));
-    console.log(head.join(''));
+    console.log('story'.padEnd(SW) + ordered.map(l => l.slice(0, MW - 2).padStart(MW)).join('')
+      + others.map(l => (l.slice(0, DW - 4) + ' d%').padStart(DW)).join(''));
 
-    const storyMeans = new Map(); // label -> [means across stories]
+    const perLabelStoryMeans = new Map();
     const rows = [...byStory.entries()].map(([story, byLabel]) => {
-      const means = {}; ordered.forEach(l => { means[l] = byLabel.has(l) ? mean(byLabel.get(l)) : null; });
-      const base = means[baseline];
-      const deltas = {}; others.forEach(l => {
-        deltas[l] = (means[l] != null && base != null && base !== 0) ? (means[l] - base) / base * 100 : null;
-      });
-      ordered.forEach(l => { if (means[l] != null) { if (!storyMeans.has(l)) storyMeans.set(l, []); storyMeans.get(l).push(means[l]); } });
-      return { story, means, deltas };
+      const stat = {};
+      ordered.forEach(l => { stat[l] = byLabel.has(l) ? { m: mean(byLabel.get(l)), s: std(byLabel.get(l)), n: byLabel.get(l).length } : null; });
+      const base = stat[baseline];
+      const delta = {};
+      others.forEach(l => { delta[l] = (stat[l] && base && base.m !== 0) ? (stat[l].m - base.m) / base.m * 100 : null; });
+      ordered.forEach(l => { if (stat[l]) { if (!perLabelStoryMeans.has(l)) perLabelStoryMeans.set(l, []); perLabelStoryMeans.get(l).push(stat[l].m); } });
+      return { story, stat, delta };
     });
 
     if (opt.sort === 'story') rows.sort((a, b) => a.story.localeCompare(b.story));
-    else if (opt.sort === 'delta') rows.sort((a, b) => (a.deltas[others[others.length - 1]] ?? 0) - (b.deltas[others[others.length - 1]] ?? 0));
+    else if (opt.sort === 'delta' && others.length) rows.sort((a, b) => (a.delta[others[others.length - 1]] ?? 0) - (b.delta[others[others.length - 1]] ?? 0));
 
-    const fmt = v => v == null ? '-'.padStart(13) : v.toFixed(3).padStart(13);
-    const fmtd = v => v == null ? '-'.padStart(14) : ((v >= 0 ? '+' : '') + v.toFixed(1) + '%').padStart(14);
+    const cell = st => st == null ? '-'.padStart(MW) : (st.m.toFixed(3) + '\u00B1' + st.s.toFixed(3) + '(' + st.n + ')').padStart(MW);
+    const dcell = d => d == null ? '-'.padStart(DW) : ((d >= 0 ? '+' : '') + d.toFixed(1)).padStart(DW);
     for (const r of rows) {
-      console.log([r.story.slice(0, 37).padEnd(38)]
-        .concat(ordered.map(l => fmt(r.means[l])))
-        .concat(others.map(l => fmtd(r.deltas[l]))).join(''));
-      csvRows.push([metric, r.story, ...ordered.map(l => r.means[l] ?? ''), ...others.map(l => r.deltas[l] ?? '')]);
-      jsonOut.push({ metric, story: r.story, unit: unitOf.get(metric), means: r.means, deltaPct: r.deltas });
+      console.log(r.story.slice(0, SW - 1).padEnd(SW)
+        + ordered.map(l => cell(r.stat[l])).join('')
+        + others.map(l => dcell(r.delta[l])).join(''));
+      ordered.forEach(l => { if (r.stat[l]) { csv.push([metric, r.story, l, r.stat[l].m, r.stat[l].s, r.stat[l].n, l === baseline ? '' : (r.delta[l] ?? '')]); } });
+      jsonOut.push({ metric, story: r.story, unit: unitOf.get(metric),
+        stats: Object.fromEntries(ordered.filter(l => r.stat[l]).map(l => [l, r.stat[l]])),
+        deltaPct: r.delta });
     }
-    // Aggregate row: unweighted mean of per-story means.
-    const aggMeans = {}; ordered.forEach(l => { aggMeans[l] = storyMeans.has(l) ? mean(storyMeans.get(l)) : null; });
-    const aggBase = aggMeans[baseline];
-    console.log(('AVG (' + rows.length + ' stories)').slice(0, 37).padEnd(38)
-      + ordered.map(l => fmt(aggMeans[l])).join('')
-      + others.map(l => fmtd((aggMeans[l] != null && aggBase) ? (aggMeans[l] - aggBase) / aggBase * 100 : null)).join(''));
-    console.log('');
-    csvRows.push([metric, 'AVG', ...ordered.map(l => aggMeans[l] ?? ''),
-      ...others.map(l => (aggMeans[l] != null && aggBase) ? (aggMeans[l] - aggBase) / aggBase * 100 : '')]);
+    // AVG across stories (unweighted mean of per-story means).
+    const avg = {}; ordered.forEach(l => { avg[l] = perLabelStoryMeans.has(l) ? mean(perLabelStoryMeans.get(l)) : null; });
+    const aBase = avg[baseline];
+    console.log(('AVG (' + rows.length + ' stories)').slice(0, SW - 1).padEnd(SW)
+      + ordered.map(l => avg[l] == null ? '-'.padStart(MW) : avg[l].toFixed(3).padStart(MW)).join('')
+      + others.map(l => (avg[l] != null && aBase) ? dcell((avg[l] - aBase) / aBase * 100) : '-'.padStart(DW)).join('') + '\n');
+    ordered.forEach(l => { if (avg[l] != null) csv.push([metric, 'AVG', l, avg[l], '', perLabelStoryMeans.get(l).length, l === baseline ? '' : ((avg[l] - aBase) / aBase * 100)]); });
   }
 
-  if (opt.csvOut) { fs.writeFileSync(opt.csvOut, csvRows.map(r => r.join(',')).join('\n')); console.log('CSV  -> ' + opt.csvOut); }
+  if (opt.csvOut) { fs.writeFileSync(opt.csvOut, csv.map(r => r.join(',')).join('\n')); console.log('CSV  -> ' + opt.csvOut); }
   if (opt.jsonOut) { fs.writeFileSync(opt.jsonOut, JSON.stringify(jsonOut, null, 2)); console.log('JSON -> ' + opt.jsonOut); }
 }
 

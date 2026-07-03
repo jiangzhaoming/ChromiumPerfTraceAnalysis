@@ -12,9 +12,11 @@ Reproduce and inspect the Chromium **rendering** benchmark metrics directly from
 - `frame_cpu_workload_report.js` — decodes `trace.html`, reconstructs the interaction /
   display-frame segments, and emits per-frame `total_all`/`raster` plus a top-thread
   breakdown, reproducing the benchmark's reported numbers.
-- `summarize_results.js` — parses a Telemetry `results.html` into a per-story / per-metric
-  table across result labels (e.g. Ganesh / Graphite / GraphiteNoDelayFlush) with deltas vs
-  a baseline label. Useful for A/B runs that share one `--output-dir`.
+- `summarize_results.js` — summarize Telemetry results across labels (e.g. Ganesh / Graphite
+  / GraphiteNoDelayFlush) with **mean±std** and delta% vs a baseline. Reads either a
+  `results.html` or a `.jsonl` metrics store, and can `--append-jsonl` raw per-(metric,story,
+  label,values) records from a `results.html` into a store — so a harness can extract each
+  story then delete the big `results.html` artifacts and aggregate mean/std at the end.
 - `Example_compositor_heavy_animation/` — a one-shot run (`trace.html` + `results.html`)
   used to validate the reproduction.
 
@@ -24,9 +26,13 @@ Reproduce and inspect the Chromium **rendering** benchmark metrics directly from
 node frame_cpu_workload_report.js <trace.html | dir> [--json-out=out.json] [--csv-out=out.csv]
      [--top-threads=20] [--frame-start=0] [--frame-limit=N] [--etl-json=<map summary>]
 
-# A/B summary across labels from a results.html (or its output dir):
-node summarize_results.js <results.html | dir> [--metric=a,b | --all] [--baseline=Graphite]
-     [--stories=<substr>] [--sort=delta|metric|story] [--csv-out=out.csv] [--json-out=out.json]
+# A/B summary across labels from a results.html, its output dir, or a .jsonl store:
+node summarize_results.js <results.html | dir | store.jsonl> [--metric=a,b | --all]
+     [--baseline=Graphite] [--stories=<substr>] [--sort=delta|metric|story]
+     [--csv-out=out.csv] [--json-out=out.json]
+
+# Per-story accumulation (extract one story's records, then delete its results.html):
+node summarize_results.js <story_results.html> --append-jsonl=store.jsonl --quiet
 ```
 
 ## Related
