@@ -103,6 +103,9 @@ function loadFromStore(file) {
 
 function mean(a) { return a.reduce((s, x) => s + x, 0) / a.length; }
 function std(a) { if (a.length < 2) return 0; const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) * (x - m), 0) / (a.length - 1)); }
+// Geometric mean / geometric std over positive values (multiplicative spread factor >= 1).
+function geoMean(a) { const p = a.filter(x => x > 0); if (!p.length) return null; return Math.exp(p.reduce((s, x) => s + Math.log(x), 0) / p.length); }
+function geoStd(a) { const p = a.filter(x => x > 0); if (p.length < 2) return 1; const lm = p.reduce((s, x) => s + Math.log(x), 0) / p.length; return Math.exp(Math.sqrt(p.reduce((s, x) => s + (Math.log(x) - lm) ** 2, 0) / (p.length - 1))); }
 
 function main() {
   const opt = parseArgs(process.argv.slice(2));
@@ -138,7 +141,7 @@ function main() {
 
   const labels = [...labelSet];
   const canonical = ['Ganesh', 'Graphite', 'GraphiteNoDelayFlush'];
-  let baseline = opt.baseline || (labels.includes('Graphite') ? 'Graphite' : labels[0]);
+  let baseline = opt.baseline || (labels.includes('Ganesh') ? 'Ganesh' : labels[0]);
   if (!labels.includes(baseline)) baseline = labels[0];
   const others = labels.filter(l => l !== baseline)
     .sort((a, b) => (canonical.indexOf(a) + 1 || 99) - (canonical.indexOf(b) + 1 || 99) || a.localeCompare(b));
@@ -146,7 +149,8 @@ function main() {
 
   console.log('Source : ' + file);
   console.log('Labels : ' + ordered.join(', ') + '   (baseline: ' + baseline + ')');
-  console.log('Cells  : mean +/- std (n).  Units *_smallerIsBetter -> negative Delta% = improvement.\n');
+  console.log('Cells  : per-story = mean +/- std (n) over repeats.  AVG = GEOMETRIC mean xGSD across');
+  console.log('         stories (positive values).  Units *_smallerIsBetter -> negative Delta% = improvement.\n');
 
   const SW = 34, MW = 20, DW = 14;
   const csv = [['metric', 'story', 'label', 'mean', 'std', 'n', 'deltaPctVsBaseline']];
@@ -182,13 +186,18 @@ function main() {
         stats: Object.fromEntries(ordered.filter(l => r.stat[l]).map(l => [l, r.stat[l]])),
         deltaPct: r.delta });
     }
-    // AVG across stories (unweighted mean of per-story means).
-    const avg = {}; ordered.forEach(l => { avg[l] = perLabelStoryMeans.has(l) ? mean(perLabelStoryMeans.get(l)) : null; });
+    // AVG across stories: GEOMETRIC mean (xGSD) of the per-story means (positive values only).
+    const gcell = a => a == null ? '-'.padStart(MW) : (a.g.toFixed(3) + 'x' + a.gsd.toFixed(2) + '(' + a.n + ')').padStart(MW);
+    const avg = {};
+    ordered.forEach(l => {
+      const sm = (perLabelStoryMeans.get(l) || []).filter(x => x > 0);
+      avg[l] = sm.length ? { g: geoMean(sm), gsd: geoStd(sm), n: sm.length } : null;
+    });
     const aBase = avg[baseline];
-    console.log(('AVG (' + rows.length + ' stories)').slice(0, SW - 1).padEnd(SW)
-      + ordered.map(l => avg[l] == null ? '-'.padStart(MW) : avg[l].toFixed(3).padStart(MW)).join('')
-      + others.map(l => (avg[l] != null && aBase) ? dcell((avg[l] - aBase) / aBase * 100) : '-'.padStart(DW)).join('') + '\n');
-    ordered.forEach(l => { if (avg[l] != null) csv.push([metric, 'AVG', l, avg[l], '', perLabelStoryMeans.get(l).length, l === baseline ? '' : ((avg[l] - aBase) / aBase * 100)]); });
+    console.log(('AVG geomean (' + rows.length + ' stories)').slice(0, SW - 1).padEnd(SW)
+      + ordered.map(l => gcell(avg[l])).join('')
+      + others.map(l => (avg[l] && aBase && aBase.g) ? dcell((avg[l].g - aBase.g) / aBase.g * 100) : '-'.padStart(DW)).join('') + '\n');
+    ordered.forEach(l => { if (avg[l]) csv.push([metric, 'AVG(geomean)', l, avg[l].g, avg[l].gsd, avg[l].n, l === baseline ? '' : ((aBase && aBase.g) ? (avg[l].g - aBase.g) / aBase.g * 100 : '')]); });
   }
 
   if (opt.csvOut) { fs.writeFileSync(opt.csvOut, csv.map(r => r.join(',')).join('\n')); console.log('CSV  -> ' + opt.csvOut); }
