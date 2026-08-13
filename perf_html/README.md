@@ -4,6 +4,8 @@ Reproduce and inspect the Chromium **rendering** benchmark metrics directly from
 `trace.html` — specifically:
 - `thread_total_all_cpu_time_per_frame`
 - `thread_raster_cpu_time_per_frame`
+- `frames_per_second`, computed from the same selected display-frame ranges:
+  `frame interval count / sum(frame durations)`.
 
 ## Contents
 - `frame_cpu_metrics_guide.md` (+ `.html`) — how these metrics are defined and how to read
@@ -25,6 +27,7 @@ Reproduce and inspect the Chromium **rendering** benchmark metrics directly from
 # Per-frame metrics from one trace:
 node frame_cpu_workload_report.js <trace.html | dir> [--json-out=out.json] [--csv-out=out.csv]
      [--top-threads=20] [--frame-start=0] [--frame-limit=N] [--etl-json=<map summary>]
+     [--append-jsonl=fps_runs.jsonl --label=Graphite --story=compositor_heavy_animation]
 
 # A/B summary across labels from a results.html, its output dir, or a .jsonl store:
 node summarize_results.js <results.html | dir | store.jsonl> [--metric=a,b | --all]
@@ -34,6 +37,11 @@ node summarize_results.js <results.html | dir | store.jsonl> [--metric=a,b | --a
 # Per-story accumulation (extract one story's records, then delete its results.html):
 node summarize_results.js <story_results.html> --append-jsonl=store.jsonl --quiet
 ```
+
+`--append-jsonl` on `frame_cpu_workload_report.js` appends one
+`frames_per_second` sample per trace using the common
+`{metric,story,label,unit,values}` schema. It also records the source trace and
+replaces an existing FPS row for that same trace, so reruns are idempotent.
 
 ## Related
 - To tie these frames to a Windows ETL and pull CPU stacks: `../perf_html_to_etl`.

@@ -150,7 +150,7 @@ function main() {
   console.log('Source : ' + file);
   console.log('Labels : ' + ordered.join(', ') + '   (baseline: ' + baseline + ')');
   console.log('Cells  : per-story = mean +/- std (n) over repeats.  AVG = GEOMETRIC mean xGSD across');
-  console.log('         stories (positive values).  Units *_smallerIsBetter -> negative Delta% = improvement.\n');
+  console.log('         stories (positive values).  Delta% is candidate vs baseline; interpret direction from the unit.\n');
 
   const SW = 34, MW = 20, DW = 14;
   const csv = [['metric', 'story', 'label', 'mean', 'std', 'n', 'deltaPctVsBaseline']];

@@ -26,9 +26,13 @@ function usage() {
     '  [--json]',
     '  [--json-out=<path>]',
     '  [--csv-out=<path>]',
+    '  [--append-jsonl=<path> --label=<label> --story=<story>]',
     '',
     'The optional --etl-json input should be a cached JSON file produced by',
-    'map_trace_html_frames_to_etl.js with etlPerFrameCpuMetrics present.'
+    'map_trace_html_frames_to_etl.js with etlPerFrameCpuMetrics present.',
+    '',
+    '--append-jsonl writes one idempotent frames_per_second record per trace.',
+    '--label and --story are required with --append-jsonl.'
   ].join('\n'));
   process.exit(1);
 }
@@ -51,7 +55,10 @@ function parseArgs(argv) {
     topThreads: 8,
     json: false,
     jsonOutPath: null,
-    csvOutPath: null
+    csvOutPath: null,
+    appendJsonlPath: null,
+    label: null,
+    story: null
   };
 
   for (const arg of argv) {
@@ -72,6 +79,12 @@ function parseArgs(argv) {
       options.jsonOutPath = path.resolve(arg.substring('--json-out='.length));
     } else if (arg.startsWith('--csv-out=')) {
       options.csvOutPath = path.resolve(arg.substring('--csv-out='.length));
+    } else if (arg.startsWith('--append-jsonl=')) {
+      options.appendJsonlPath = path.resolve(arg.substring('--append-jsonl='.length));
+    } else if (arg.startsWith('--label=')) {
+      options.label = arg.substring('--label='.length);
+    } else if (arg.startsWith('--story=')) {
+      options.story = arg.substring('--story='.length);
     } else if (arg.startsWith('--')) {
       usage();
     } else {
@@ -81,6 +94,12 @@ function parseArgs(argv) {
 
   if (positional.length !== 1) {
     usage();
+  }
+  if (options.appendJsonlPath && (!options.label || !options.story)) {
+    throw new Error('--label and --story are required with --append-jsonl');
+  }
+  if (options.appendJsonlPath && (options.frameStart !== 0 || options.frameLimit !== null)) {
+    throw new Error('--append-jsonl records a full test run and cannot be combined with --frame-start/--frame-limit');
   }
 
   return {
@@ -288,6 +307,7 @@ function computeFrameSegments(events, metadata, workloadSegments, frameStart, fr
 
   const allFrameSegments = [];
   let eligibleSegmentCount = 0;
+  let eligibleDisplayEventCount = 0;
 
   for (const [segmentIndex, segment] of workloadSegments.entries()) {
     const filteredTimestamps = displayTimestamps.filter(
@@ -296,6 +316,7 @@ function computeFrameSegments(events, metadata, workloadSegments, frameStart, fr
       continue;
     }
     eligibleSegmentCount++;
+    eligibleDisplayEventCount += filteredTimestamps.length;
     for (let index = 0; index + 1 < filteredTimestamps.length; index++) {
       allFrameSegments.push({
         segmentIndex,
@@ -325,6 +346,7 @@ function computeFrameSegments(events, metadata, workloadSegments, frameStart, fr
 
   return {
     displayEventCount: displayTimestamps.length,
+    eligibleDisplayEventCount,
     workloadSegmentCount: workloadSegments.length,
     eligibleSegmentCount,
     totalFrameCount: allFrameSegments.length,
@@ -579,6 +601,22 @@ function computeAverageTable(exactRows, mergedRows) {
   ];
 }
 
+function computeFrameRate(frameSegments) {
+  const frameIntervalCount = frameSegments.length;
+  const elapsedUs = frameSegments.reduce((sum, frame) => sum + frame.frameDurationUs, 0);
+  if (!frameIntervalCount || !elapsedUs) {
+    throw new Error('Cannot compute FPS without non-empty frame intervals');
+  }
+  return {
+    metric: 'frames_per_second',
+    unit: 'Hz_biggerIsBetter',
+    frameIntervalCount,
+    elapsedMs: Number((elapsedUs / 1000).toFixed(3)),
+    averageFrameDurationMs: Number((elapsedUs / frameIntervalCount / 1000).toFixed(6)),
+    framesPerSecond: Number((frameIntervalCount * 1e6 / elapsedUs).toFixed(6))
+  };
+}
+
 function buildWarnings(tracePath, mergedRows, etlSummary, mismatchFrames) {
   const warnings = [];
   if (!etlSummary) {
@@ -654,6 +692,50 @@ function writeCsv(outputPath, rows) {
   fs.writeFileSync(outputPath, lines.join('\n'));
 }
 
+function appendFrameRateJsonl(outputPath, tracePath, options, frameRate, frameData) {
+  const source = normalizePathForCompare(tracePath);
+  const record = {
+    metric: frameRate.metric,
+    story: options.story,
+    label: options.label,
+    unit: frameRate.unit,
+    values: [frameRate.framesPerSecond],
+    source,
+    frameIntervalCount: frameRate.frameIntervalCount,
+    elapsedMs: frameRate.elapsedMs,
+    averageFrameDurationMs: frameRate.averageFrameDurationMs,
+    displayEventCountInsideEligibleSegments: frameData.eligibleDisplayEventCount
+  };
+
+  let existing = [];
+  if (fs.existsSync(outputPath)) {
+    existing = fs.readFileSync(outputPath, 'utf8').split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+          try {
+            return JSON.parse(line);
+          } catch (_) {
+            return null;
+          }
+        })
+        .filter(Boolean);
+  }
+  let replaced = false;
+  existing = existing.map(item => {
+    if (item.metric === record.metric && normalizePathForCompare(item.source || '') === source) {
+      replaced = true;
+      return record;
+    }
+    return item;
+  });
+  if (!replaced) {
+    existing.push(record);
+  }
+  fs.mkdirSync(path.dirname(outputPath), {recursive: true});
+  fs.writeFileSync(outputPath, existing.map(item => JSON.stringify(item)).join('\n') + '\n');
+}
+
 function printAverageTable(rows) {
   const metricWidth = Math.max(...rows.map(row => row.metric.length), 'metric'.length);
   const exactWidth = Math.max(...rows.map(row => String(row.traceHtmlExactMsPerFrame).length), 'trace.html exact'.length);
@@ -666,6 +748,16 @@ function printAverageTable(rows) {
     console.log(
         `${row.metric.padEnd(metricWidth)}  ${String(row.traceHtmlExactMsPerFrame).padStart(exactWidth)}  ${String(row.etlEstimatedMsPerFrame === null ? 'n/a' : row.etlEstimatedMsPerFrame).padStart(etlWidth)}`);
   }
+  console.log('');
+}
+
+function printFrameRate(frameRate, frameData) {
+  console.log('Frame Rate:');
+  console.log(`  DisplayRenderingStats markers in eligible interaction segments: ${frameData.eligibleDisplayEventCount}`);
+  console.log(`  Frame intervals: ${frameRate.frameIntervalCount}`);
+  console.log(`  Elapsed frame-range time: ${frameRate.elapsedMs.toFixed(3)} ms`);
+  console.log(`  Average frame duration: ${frameRate.averageFrameDurationMs.toFixed(6)} ms`);
+  console.log(`  FPS: ${frameRate.framesPerSecond.toFixed(6)}`);
   console.log('');
 }
 
@@ -726,6 +818,7 @@ function main() {
   const mergedResult = buildMergedRows(exactRows, etlSummary);
   const mergedRows = mergedResult.rows;
   const averageTable = computeAverageTable(exactRows, mergedRows);
+  const frameRate = computeFrameRate(frameData.frameSegments);
   const warnings = buildWarnings(tracePath, mergedRows, etlSummary, mergedResult.mismatchFrames);
 
   const report = {
@@ -738,6 +831,11 @@ function main() {
       limit: options.frameLimit === null ? frameData.frameSegments.length : options.frameLimit,
       selectedFrameCount: frameData.frameSegments.length
     },
+    displayEventCounts: {
+      wholeTrace: frameData.displayEventCount,
+      insideEligibleInteractionSegments: frameData.eligibleDisplayEventCount
+    },
+    frameRate,
     averageTable,
     exactTopThreadsMsPerFrame: exactThreadAverages,
     etlSummary: etlSummary ? {
@@ -757,6 +855,9 @@ function main() {
   }
   if (options.csvOutPath) {
     writeCsv(options.csvOutPath, mergedRows);
+  }
+  if (options.appendJsonlPath) {
+    appendFrameRateJsonl(options.appendJsonlPath, tracePath, options, frameRate, frameData);
   }
 
   if (options.json) {
@@ -784,6 +885,7 @@ function main() {
   }
 
   printAverageTable(averageTable);
+  printFrameRate(frameRate, frameData);
   printThreadRows('Top exact total_all threads', exactThreadAverages.total_all);
   printThreadRows('Top exact raster threads', exactThreadAverages.raster);
   printPerFrameRows(mergedRows);

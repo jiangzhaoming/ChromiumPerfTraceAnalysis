@@ -81,7 +81,29 @@ So for this metric, one frame begins at one `DisplayRenderingStats` marker and e
 
 For Chromium in general, the frame-segmentation helper also supports other platform-specific presentation events. But for the desktop traces discussed here, `BenchmarkInstrumentation::DisplayRenderingStats` is the frame boundary that matters.
 
-### 1.4 What `cpu_time` Means
+### 1.4 FPS from the same frame ranges
+
+The same frame intervals give a run-level frame rate without a second frame definition:
+
+```text
+FPS = selected frame interval count * 1,000,000
+      / sum(selected frame durations in microseconds)
+```
+
+For `N` consecutive `DisplayRenderingStats` markers, there are `N - 1` frame
+intervals. Equivalently, for one contiguous segment:
+
+```text
+FPS = (N - 1) * 1,000,000 / (last marker timestamp - first marker timestamp)
+```
+
+Use the actual frame ranges rather than dividing all `N` markers by the whole
+interaction duration. The first and last display marker can fall inside the
+interaction boundaries, so the latter calculation has a boundary/off-by-one
+bias. For multiple eligible interaction segments, sum the interval counts and
+durations across segments.
+
+### 1.5 What `cpu_time` Means
 
 `cpu_time` is trace-derived thread CPU time, not OS scheduler runtime.
 
