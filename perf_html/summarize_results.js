@@ -16,6 +16,7 @@
 // Usage:
 //   node summarize_results.js <results.html | dir | store.jsonl>
 //        [--metric=a,b | --all] [--baseline=<label>] [--stories=<substr>]
+//        [--label=<override-label>]
 //        [--sort=delta|metric|story] [--append-jsonl=store.jsonl] [--quiet]
 //        [--csv-out=out.csv] [--json-out=out.json]
 
@@ -26,13 +27,14 @@ const DEFAULT_METRICS = ['thread_total_all_cpu_time_per_frame', 'thread_raster_c
 
 function parseArgs(argv) {
   const o = { metrics: null, all: false, baseline: null, stories: null, sort: 'metric',
-    appendJsonl: null, quiet: false, csvOut: null, jsonOut: null, input: null };
+    label: null, appendJsonl: null, quiet: false, csvOut: null, jsonOut: null, input: null };
   for (const a of argv) {
     if (a === '--all') o.all = true;
     else if (a === '--quiet') o.quiet = true;
     else if (a.startsWith('--metric=')) o.metrics = a.slice(9).split(',').map(s => s.trim()).filter(Boolean);
     else if (a.startsWith('--baseline=')) o.baseline = a.slice(11);
     else if (a.startsWith('--stories=')) o.stories = a.slice(10);
+    else if (a.startsWith('--label=')) o.label = a.slice(8);
     else if (a.startsWith('--sort=')) o.sort = a.slice(7);
     else if (a.startsWith('--append-jsonl=')) o.appendJsonl = a.slice(15);
     else if (a.startsWith('--csv-out=')) o.csvOut = a.slice(10);
@@ -82,7 +84,8 @@ function loadFromResultsHtml(file) {
       metric: h.name, unit: h.unit,
       label: firstVal(h.diagnostics.labels) ?? '(nolabel)',
       story: firstVal(h.diagnostics.stories) ?? '(all)',
-      values
+      values,
+      source: path.resolve(file)
     });
   }
   return recs;
@@ -111,7 +114,10 @@ function main() {
   const opt = parseArgs(process.argv.slice(2));
   const file = resolveInput(opt.input);
   const isStore = file.toLowerCase().endsWith('.jsonl');
-  const records = isStore ? loadFromStore(file) : loadFromResultsHtml(file);
+  let records = isStore ? loadFromStore(file) : loadFromResultsHtml(file);
+  if (opt.label) {
+    records = records.map(record => ({...record, label: opt.label}));
+  }
 
   // Append mode: persist ALL records (unfiltered) to the store, then optionally stop.
   if (opt.appendJsonl) {
@@ -204,4 +210,13 @@ function main() {
   if (opt.jsonOut) { fs.writeFileSync(opt.jsonOut, JSON.stringify(jsonOut, null, 2)); console.log('JSON -> ' + opt.jsonOut); }
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  loadFromResultsHtml,
+  loadFromStore,
+  parseArgs,
+  resolveInput
+};

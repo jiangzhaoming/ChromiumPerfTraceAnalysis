@@ -9,7 +9,9 @@ etl/               Generic ETL CPU analysis (works standalone on ANY ETL)
                      Get-EtlProcesses.ps1 / Invoke-EtlCpuStack.ps1 / Invoke-EtlCpuProfile.ps1
                      parse_stack.js / extract_butterfly.js / compare_stacks.js
 perf_html/         Perf-test HTML trace metrics (thread_total_all / thread_raster per frame)
+                     trace_html.js / inspect_trace_html.js
                      frame_cpu_metrics_guide.md / frame_cpu_workload_report.js
+                     batch_frame_cpu_workload_report.js / summarize_results.js
 perf_html_to_etl/  Bridge: map perf HTML frames -> ETL time windows (uses both layers)
                      map_trace_html_frames_to_etl.js
 ```
@@ -24,6 +26,7 @@ perf_html_to_etl/  Bridge: map perf HTML frames -> ETL time windows (uses both l
 
 ## Typical end-to-end (perf test)
 1. `perf_html/frame_cpu_workload_report.js` → find the regressing metric + hot frames + hot thread.
+   Use `perf_html/batch_frame_cpu_workload_report.js` first when comparing repeated runs.
 2. `perf_html_to_etl/map_trace_html_frames_to_etl.js` → map those frames to an ETL window
    (and cross-check per-frame CPU against OS context-switch data).
 3. `etl/Invoke-EtlCpuStack.ps1` → symbolized call stacks for that process/thread/window;
@@ -35,3 +38,9 @@ perf_html_to_etl/  Bridge: map perf HTML frames -> ETL time windows (uses both l
 - Symbols: local `.pdb` dir(s) and/or the public Microsoft symbol server (see `etl/README.md`).
 
 Generated artifacts (symcaches, `*.stack.txt`, `*.etl`) are git-ignored — see `.gitignore`.
+
+## Tests
+
+```powershell
+node --test perf_html\tests\perf_html.test.js
+```

@@ -4,7 +4,7 @@ const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const zlib = require('zlib');
+const {decodeTraceHtmlData} = require('../perf_html/trace_html');
 
 function usage() {
   console.error([
@@ -523,35 +523,6 @@ function selectEtlPair(processPairs, pairIndex, traceIdentity) {
     pair: null,
     reason: null,
     matchingPairIndexesByUserDataDir: userDataDirMatches.map(pair => pair.index)
-  };
-}
-
-function decodeTraceHtmlData(traceHtmlPath) {
-  const html = fs.readFileSync(traceHtmlPath, 'utf8');
-  const viewerDataPattern = /<script id="viewer-data" type=".*?">([\s\S]*?)<\/script>/g;
-  const traces = [];
-  let match;
-
-  while ((match = viewerDataPattern.exec(html))) {
-    let text = match[1];
-    while (text[0] === '\n' || text[0] === '\r') {
-      text = text.slice(1);
-    }
-    const zipped = Buffer.from(text.trim(), 'base64');
-    const jsonText = zlib.gunzipSync(zipped).toString('utf8');
-    traces.push(JSON.parse(jsonText));
-  }
-
-  const traceEventsContainer = traces
-      .filter(trace => Array.isArray(trace.traceEvents))
-      .sort((left, right) => right.traceEvents.length - left.traceEvents.length)[0];
-  if (!traceEventsContainer) {
-    throw new Error(`Could not find traceEvents in ${traceHtmlPath}`);
-  }
-
-  return {
-    traces,
-    traceEvents: traceEventsContainer.traceEvents
   };
 }
 

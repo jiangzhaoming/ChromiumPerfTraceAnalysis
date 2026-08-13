@@ -2,7 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const zlib = require('zlib');
+const {
+  decodeTraceHtmlData,
+  resolveTraceHtml
+} = require('./trace_html');
 
 const CATEGORY_MATCHERS = {
   total_all: () => true,
@@ -14,6 +17,13 @@ const CATEGORY_MATCHERS = {
 const GESTURE_EVENT = 'SyntheticGestureController::running';
 const INTERACTION_RECORD_REGEXP = /^Interaction\.([^/]+)(\/[^/]*)?$/;
 const MIN_DISPLAY_EVENTS_PER_SEGMENT = 10;
+const DEFAULT_ANALYSIS_OPTIONS = Object.freeze({
+  interactionName: null,
+  frameStart: 0,
+  frameLimit: null,
+  etlJsonPath: null,
+  topThreads: 8
+});
 
 function usage() {
   console.error([
@@ -48,11 +58,7 @@ function parseInteger(value, flagName) {
 function parseArgs(argv) {
   const positional = [];
   const options = {
-    interactionName: null,
-    frameStart: 0,
-    frameLimit: null,
-    etlJsonPath: null,
-    topThreads: 8,
+    ...DEFAULT_ANALYSIS_OPTIONS,
     json: false,
     jsonOutPath: null,
     csvOutPath: null,
@@ -106,54 +112,6 @@ function parseArgs(argv) {
     tracePath: resolveTraceHtml(positional[0]),
     options
   };
-}
-
-function resolveTraceHtml(inputPath) {
-  const resolved = path.resolve(inputPath);
-  if (!fs.existsSync(resolved)) {
-    throw new Error(`Path does not exist: ${resolved}`);
-  }
-
-  const stat = fs.statSync(resolved);
-  if (stat.isDirectory()) {
-    const htmlPath = path.join(resolved, 'trace.html');
-    if (!fs.existsSync(htmlPath)) {
-      throw new Error(`Directory does not contain trace.html: ${resolved}`);
-    }
-    return htmlPath;
-  }
-
-  if (path.extname(resolved).toLowerCase() !== '.html') {
-    throw new Error(`Expected an HTML trace file or a directory containing trace.html: ${resolved}`);
-  }
-
-  return resolved;
-}
-
-function decodeTraceHtml(traceHtmlPath) {
-  const html = fs.readFileSync(traceHtmlPath, 'utf8');
-  const viewerDataPattern = /<script id="viewer-data" type=".*?">([\s\S]*?)<\/script>/g;
-  const traces = [];
-  let match;
-
-  while ((match = viewerDataPattern.exec(html))) {
-    let text = match[1];
-    while (text[0] === '\n' || text[0] === '\r') {
-      text = text.slice(1);
-    }
-    const zipped = Buffer.from(text.trim(), 'base64');
-    const jsonText = zlib.gunzipSync(zipped).toString('utf8');
-    traces.push(JSON.parse(jsonText));
-  }
-
-  const traceEventsContainer = traces
-      .filter(trace => Array.isArray(trace.traceEvents))
-      .sort((left, right) => right.traceEvents.length - left.traceEvents.length)[0];
-  if (!traceEventsContainer) {
-    throw new Error(`Could not find traceEvents in ${traceHtmlPath}`);
-  }
-
-  return traceEventsContainer.traceEvents;
 }
 
 function buildMetadata(events) {
@@ -792,9 +750,10 @@ function printPerFrameRows(rows) {
   console.log('');
 }
 
-function main() {
-  const {tracePath, options} = parseArgs(process.argv.slice(2));
-  const events = decodeTraceHtml(tracePath);
+function analyzeTraceDetails(inputPath, providedOptions = {}) {
+  const tracePath = resolveTraceHtml(inputPath);
+  const options = {...DEFAULT_ANALYSIS_OPTIONS, ...providedOptions};
+  const events = decodeTraceHtmlData(tracePath).traceEvents;
   const metadata = buildMetadata(events);
   const workloadSegments = resolveTelemetryInteractionSegments(events, options.interactionName);
   const frameData = computeFrameSegments(
@@ -850,6 +809,41 @@ function main() {
     perFrameRows: mergedRows
   };
 
+  return {
+    report,
+    tracePath,
+    options,
+    workloadSegments,
+    frameData,
+    exactRows,
+    exactThreadAverages,
+    etlSummary,
+    mergedRows,
+    averageTable,
+    frameRate,
+    warnings
+  };
+}
+
+function analyzeTrace(inputPath, options = {}) {
+  return analyzeTraceDetails(inputPath, options).report;
+}
+
+function main() {
+  const {tracePath, options} = parseArgs(process.argv.slice(2));
+  const analysis = analyzeTraceDetails(tracePath, options);
+  const {
+    report,
+    workloadSegments,
+    frameData,
+    exactThreadAverages,
+    etlSummary,
+    mergedRows,
+    averageTable,
+    frameRate,
+    warnings
+  } = analysis;
+
   if (options.jsonOutPath) {
     writeJson(options.jsonOutPath, report);
   }
@@ -891,4 +885,13 @@ function main() {
   printPerFrameRows(mergedRows);
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  DEFAULT_ANALYSIS_OPTIONS,
+  analyzeTrace,
+  analyzeTraceDetails,
+  parseArgs
+};
